@@ -1,0 +1,60 @@
+name: 接口问题反馈
+description: 调用模型、搜索等 API 时报错、断流、超时或响应异常
+body:
+  - type: markdown
+    attributes:
+      value: 请移除密钥、令牌、Cookie、代理凭据和私人内容，不要上传完整配置或请求转储
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 使用场景与问题
+      description: 你当时想通过接口完成什么任务？期望得到什么结果，实际发生了什么？
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 服务版本与部署方式
+      description: 请填实际运行的完整版本号，源码运行请填提交号
+      placeholder: 例如 v3.65.0，Docker Compose
+    validations:
+      required: true
+
+  - type: input
+    id: client-name
+    attributes:
+      label: 客户端与版本
+      description: 请注明完整版本号，使用修改版或启动脚本时请说明
+    validations:
+      required: true
+
+  - type: input
+    id: request-chain
+    attributes:
+      label: 请求链路
+      description: 直连填「直连」，经过中转或反向代理时按顺序填写已知环节
+      placeholder: 例如 Codex → New API → Nginx → CPR
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现步骤或触发操作
+      description: 描述触发问题的操作，如已知请附请求方法和路径
+    validations:
+      required: true
+
+  - type: input
+    id: account-model
+    attributes:
+      label: 平台、账号类型与模型
+      description: 只填与本次请求相关的信息，无需提供账号标识
+
+  - type: textarea
+    id: request-response
+    attributes:
+      label: 错误信息与诊断附件
+      description: 可上传管理端默认诊断包，或分别贴出客户端报错和网关实际返回的状态码与响应片段

@@ -1,0 +1,44 @@
+name: 常规问题反馈
+description: 管理端页面、账号导入、安装部署、升级等问题
+body:
+  - type: markdown
+    attributes:
+      value: 请移除密钥、令牌、Cookie、代理凭据和私人内容，不要上传完整配置或请求转储
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 使用场景与问题
+      description: 你当时在做什么？期望得到什么结果，实际遇到了什么问题？
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 服务版本与部署方式
+      description: 源码运行请填提交号，升级失败请注明原版本和目标版本
+      placeholder: 例如 v3.65.0，Docker Compose
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现步骤
+      description: 描述出错前的操作，偶发问题可填写已知触发条件
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: 相关环境与访问链路
+      description: 页面问题可补充浏览器和访问方式，部署问题可补充操作系统或容器环境
+      placeholder: 例如 Chrome → Cloudflare → Nginx → CPR
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志、截图或录屏
+      description: 页面问题请附截图或录屏，安装或升级失败可贴出相关错误日志

@@ -1,0 +1,337 @@
+//! 推理响应携带的额度观察合并与 Provider 快照规范化
+
+use super::*;
+use crate::transport::CodexRateLimitObservation;
+
+impl CodexCredentialQuotaService {
+    /// 把成功推理响应中采集的结构化限流观察合并后单次落库
+    pub async fn synchronize_passive_rate_limits(
+        &self,
+        account: &ProviderAccount,
+        observations: &[CodexRateLimitObservation],
+    ) -> Result<bool, CodexCredentialQuotaError> {
+        self.synchronize_passive_rate_limits_with_usage(account, observations, true)
+            .await
+    }
+
+    pub(crate) async fn synchronize_passive_rate_limits_with_usage(
+        &self,
+        account: &ProviderAccount,
+        observations: &[CodexRateLimitObservation],
+        request_used_quota: bool,
+    ) -> Result<bool, CodexCredentialQuotaError> {
+        if account.authentication_kind() != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
+            || observations.is_empty()
+        {
+            return Ok(false);
+        }
+        for _ in 0..QUOTA_MERGE_ATTEMPTS {
+            let existing = self
+                .store
+                .get_quotas(std::slice::from_ref(account.id()))
+                .await?
+                .into_iter()
+                .find(|observation| {
+                    observation.account_id == *account.id()
+                        && observation.expected_revision == account.revision()
+                });
+            let merge_base = QuotaMergeBase {
+                observed_at: existing.as_ref().map(|obs| obs.observed_at),
+            };
+            // 每条事实按采集时间过滤，后来的具名桶事件不能替旧的通用额度续期
+            // 冲突重读也重新筛选，流结束和落库重试都不产生新的上游观测
+            let mut fresh: Vec<_> = observations
+                .iter()
+                .filter(|observation| {
+                    merge_base
+                        .observed_at
+                        .is_none_or(|at| observation.observed_at > at)
+                })
+                .collect();
+            fresh.sort_by_key(|observation| observation.observed_at);
+            let Some(latest) = fresh.last() else {
+                return Ok(false);
+            };
+            let observed_at = latest.observed_at;
+            let has_quota_facts = fresh.iter().any(|observation| {
+                observation
+                    .rate_limits
+                    .limits
+                    .values()
+                    .any(|details| passive_rate_limit_snapshot(details).is_some())
+            });
+            // 套餐也只取本轮新事实，不能把旧响应里的套餐重新写回账号
+            let observed_plan = fresh.iter().rev().find_map(|observation| {
+                observation.rate_limits.plan_type.as_deref().filter(|plan| {
+                    !plan.trim().is_empty() && !plan.trim().eq_ignore_ascii_case("unknown")
+                })
+            });
+            let previous = existing
+                .as_ref()
+                .filter(|obs| {
+                    !account.quota_settings().is_empty()
+                        || !obs
+                            .quota
+                            .expose_to_provider()
+                            .contains_key(WEEKLY_PROGRESS_FIELD)
+                })
+                .and_then(quota_snapshot_from_observation);
+            let existing_state = existing.as_ref().map(|observation| observation.state);
+            let existing = existing
+                .map(|observation| observation.quota.into_inner())
+                .unwrap_or_default();
+            let plan_type = observed_account_plan(account.plan_type(), observed_plan);
+            if !has_quota_facts && existing_state.is_none() {
+                return Ok(false);
+            }
+            let prior = existing_state.unwrap_or_else(|| account.quota());
+            // 同一条流可能跨越午夜，逐条按采集时间记账，只把最终快照写回一次
+            let mut quota = existing;
+            let mut updated_default = false;
+            let mut snapshot = None;
+            for (index, observation) in fresh.iter().enumerate() {
+                let updated;
+                (quota, updated) = merge_passive_quota(
+                    quota,
+                    &observation.rate_limits,
+                    request_used_quota.then_some(observation.observed_at),
+                );
+                if !updated && index + 1 != fresh.len() {
+                    continue;
+                }
+                let mut current = parse_account_quota_snapshot(
+                    account.id().clone(),
+                    account.revision(),
+                    observation.observed_at,
+                    &Value::Object(quota.clone()),
+                )?;
+                if updated {
+                    updated_default = true;
+                    current.record_weekly_usage(previous.as_ref(), self.timezone, &mut quota);
+                }
+                snapshot = Some(current);
+            }
+            let Some(mut snapshot) = snapshot else {
+                return Ok(false);
+            };
+            snapshot.retain_limit_evidence(account.quota_settings(), previous.as_ref(), &mut quota);
+            let credit_access = prior.evidence() == Some(QuotaEvidence::CreditsAvailable);
+            let fresh_credits = fresh
+                .iter()
+                .any(|observation| observation.rate_limits.credits.is_some());
+            // 具名桶和元数据不改变套餐结论；点数不能再用时，仍须撤销原先仅凭点数的放行
+            let subscription = if !updated_default
+                || (snapshot.quota().access() == QuotaAccessState::Unknown
+                    && (credit_access || prior.is_exhausted()))
+            {
+                if credit_access {
+                    QuotaState::exhausted(
+                        QuotaEvidence::AccountLimitReached,
+                        observed_at,
+                        prior.reset_at(),
+                    )
+                } else {
+                    prior
+                }
+            } else if snapshot.quota().is_exhausted() {
+                snapshot.quota()
+            } else {
+                QuotaState::allowed(observed_at)
+            };
+            // 套餐刚耗尽时不能拿合并快照里的旧余额作为首次放行依据
+            let state = snapshot.access_with_credits(
+                subscription,
+                account.auto_use_quota_credits()
+                    && (credit_access || (updated_default && fresh_credits)),
+            );
+            let outcome = self
+                .store
+                .compare_and_swap_quota(QuotaObservation {
+                    merge_base: Some(merge_base),
+                    quota_pause: Some(snapshot.pause_decision(account.quota_settings())),
+                    expected_connection: None,
+                    plan_type,
+                    account_id: account.id().clone(),
+                    expected_revision: account.revision(),
+                    quota: OpaqueProviderData::new(quota),
+                    observed_at,
+                    state,
+                })
+                .await?;
+            if outcome == QuotaWriteOutcome::Conflict {
+                continue;
+            }
+            if has_quota_facts {
+                self.scheduling.observe(&snapshot);
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
+pub(crate) fn response_used_quota_credits(parsed: &ParsedRateLimits) -> bool {
+    // 只认本次响应的活动额度桶；其他桶触顶或仅有点数余额都不足以标记
+    let active = parsed
+        .active_limit
+        .as_ref()
+        .and_then(|key| parsed.limits.get(key));
+    active.is_some_and(|limit| limit.limit_reached == Some(true) && limit.allowed == Some(false))
+        && parsed
+            .credits
+            .as_ref()
+            .is_some_and(|credits| credits.has_credits || credits.unlimited)
+}
+
+pub(crate) fn observed_quota_window(
+    parsed: &ParsedRateLimits,
+    key: &str,
+) -> Option<CodexQuotaWindow> {
+    // 只解释本次响应，不借用当前快照补全旧观测或把具名桶镜像当作账号额度
+    let (quota, _) = merge_passive_quota(Map::new(), parsed, None);
+    snapshot::quota_windows(&quota)
+        .ok()?
+        .into_iter()
+        .find(|window| window.key() == key)
+}
+
+fn merge_passive_quota(
+    mut quota: Map<String, Value>,
+    rate_limits: &ParsedRateLimits,
+    used_at: Option<SystemTime>,
+) -> (Map<String, Value>, bool) {
+    let mut updated_default = false;
+    let mut snapshots = RateLimitSnapshotsByLimitId::take_from_document(&mut quota);
+    let default_is_named_alias = default_limit_is_named_alias(rate_limits);
+    let mut resolved_limit_ids = BTreeMap::new();
+    for (wire_limit_id, details) in &rate_limits.limits {
+        // HTTP 与 WebSocket 都可能把活动具名桶镜像为默认 `codex` 窗口
+        // 同一 wire 观察里存在相同具名事实时丢弃镜像，不触碰 core 桶
+        if wire_limit_id == DEFAULT_CODEX_LIMIT_ID && default_is_named_alias {
+            continue;
+        }
+        let Some(limit_id) = snapshots.resolve_limit_id(details) else {
+            continue;
+        };
+        let Some(rate_limit) = passive_rate_limit_snapshot(details) else {
+            continue;
+        };
+        updated_default |= limit_id == DEFAULT_CODEX_LIMIT_ID;
+        snapshots.upsert(&limit_id, details, rate_limit);
+        resolved_limit_ids.insert(wire_limit_id.as_str(), limit_id);
+    }
+
+    let active_limit = rate_limits
+        .active_limit
+        .as_deref()
+        .and_then(|wire_limit_id| {
+            resolved_limit_ids.get(wire_limit_id).cloned().or_else(|| {
+                (!rate_limits.limits.contains_key(wire_limit_id)).then(|| wire_limit_id.to_owned())
+            })
+        })
+        .or_else(|| resolved_limit_ids.get(DEFAULT_CODEX_LIMIT_ID).cloned());
+    if let Some(active_limit) = active_limit {
+        if let Some(used_at) = used_at {
+            let usage = quota
+                .entry(super::BUCKET_USAGE_FIELD)
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(usage) = usage.as_object_mut() {
+                usage.insert(
+                    active_limit.clone(),
+                    serde_json::json!(chrono::DateTime::<chrono::Utc>::from(used_at)),
+                );
+            }
+        }
+        quota.insert("active_limit".to_owned(), Value::String(active_limit));
+    }
+    merge_passive_metadata(&mut quota, rate_limits);
+    snapshots.write_to_document(&mut quota);
+    (quota, updated_default)
+}
+
+fn merge_passive_metadata(quota: &mut Map<String, Value>, rate_limits: &ParsedRateLimits) {
+    if let Some(plan_type) = rate_limits.plan_type.as_ref() {
+        quota.insert("plan_type".to_owned(), Value::String(plan_type.clone()));
+    }
+    if let Some(promo_message) = rate_limits.promo_message.as_ref() {
+        quota.insert(
+            "promo_message".to_owned(),
+            Value::String(promo_message.clone()),
+        );
+    }
+    if let Some(reached_type) = rate_limits.rate_limit_reached_type.as_ref() {
+        quota.insert(
+            "rate_limit_reached_type".to_owned(),
+            Value::String(reached_type.clone()),
+        );
+    }
+    if let Some(credits) = rate_limits.credits.as_ref() {
+        let mut value = quota
+            .remove("credits")
+            .and_then(|value| value.as_object().cloned())
+            .unwrap_or_default();
+        value.insert("has_credits".to_owned(), Value::Bool(credits.has_credits));
+        value.insert("unlimited".to_owned(), Value::Bool(credits.unlimited));
+        if let Some(balance) = credits.balance.as_ref() {
+            value.insert("balance".to_owned(), Value::String(balance.clone()));
+        } else {
+            // 点数对象明确更新但未提供余额时，不能把旧余额继续作为当前余额展示
+            value.remove("balance");
+        }
+        quota.insert("credits".to_owned(), Value::Object(value));
+    }
+}
+
+fn default_limit_is_named_alias(rate_limits: &ParsedRateLimits) -> bool {
+    let Some(default_primary) = rate_limits
+        .limits
+        .get(DEFAULT_CODEX_LIMIT_ID)
+        .and_then(|details| details.primary)
+    else {
+        return false;
+    };
+    rate_limits.limits.iter().any(|(limit_id, details)| {
+        limit_id != DEFAULT_CODEX_LIMIT_ID && details.primary == Some(default_primary)
+    })
+}
+
+fn passive_rate_limit_snapshot(details: &RateLimitDetails) -> Option<Map<String, Value>> {
+    // 响应头的窗口属于同一次上游观测；跨响应合并会制造不存在的额度窗口
+    let mut snapshot = Map::new();
+    if let Some(allowed) = details.allowed {
+        snapshot.insert("allowed".to_owned(), Value::Bool(allowed));
+    }
+    if let Some(limit_reached) = details.limit_reached {
+        snapshot.insert("limit_reached".to_owned(), Value::Bool(limit_reached));
+    }
+    for (field, window) in [
+        ("primary_window", details.primary),
+        ("secondary_window", details.secondary),
+    ] {
+        let Some(window) = window else {
+            continue;
+        };
+        snapshot.insert(
+            field.to_owned(),
+            Value::Object(passive_rate_limit_window(window)),
+        );
+    }
+    (!snapshot.is_empty()).then_some(snapshot)
+}
+
+fn passive_rate_limit_window(window: RateLimitWindow) -> Map<String, Value> {
+    let mut snapshot = Map::new();
+    if let Some(number) = serde_json::Number::from_f64(window.used_percent) {
+        snapshot.insert("used_percent".to_owned(), Value::Number(number));
+    }
+    if let Some(seconds) = window
+        .window_minutes
+        .and_then(|minutes| minutes.checked_mul(60))
+    {
+        snapshot.insert("limit_window_seconds".to_owned(), Value::from(seconds));
+    }
+    if let Some(reset_at) = window.reset_at {
+        snapshot.insert("reset_at".to_owned(), Value::from(reset_at));
+    }
+    snapshot
+}

@@ -1,0 +1,114 @@
+import type { FormRule, FormRules } from '@codex-proxy/ui'
+import type { useSettingsForm } from './useSettingsForm'
+import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { protectionPolicyError, trimProtectionText } from '../components/error-protection/policy'
+import { settingsLimits } from '../constants'
+import { isSemver } from '../utils/version'
+
+type SettingsForm = ReturnType<typeof useSettingsForm>['form']
+
+export function useSettingsFormRules(form: () => SettingsForm) {
+  const { t } = useI18n({ useScope: 'global' })
+  const integer = ({ min, max }: { min: number, max?: number }, message: string): FormRule => ({
+    type: 'integer',
+    required: true,
+    min,
+    max,
+    message,
+    trigger: ['blur', 'change'],
+  })
+  const version = (): FormRule => ({
+    transform: value => value.trim(),
+    validator: (_rule, value) => !value || isSemver(value),
+    message: t('settings.form.enterStandardSemverForExample'),
+    trigger: ['blur', 'change'],
+  })
+
+  return computed<FormRules<SettingsForm>>(() => ({
+    'openaiWebsocketPool.maxAgeMs': integer(settingsLimits.openaiWebsocketPool.maxAgeMs, t('settings.websocketPool.invalidPositive')),
+    'openaiWebsocketPool.maxConnecting': integer(settingsLimits.openaiWebsocketPool.maxConnecting, t('settings.websocketPool.invalidPositive')),
+    'openaiWebsocketPool.fastPathBudgetMs': integer(settingsLimits.openaiWebsocketPool.fastPathBudgetMs, t('settings.websocketPool.invalidBudget')),
+    'openaiWebsocketPool.idleTimeoutMs': integer(settingsLimits.openaiWebsocketPool.idleTimeoutMs, t('settings.websocketPool.invalidPositive')),
+    'openaiWebsocketPool.streamIdleTimeoutMs': integer(settingsLimits.openaiWebsocketPool.streamIdleTimeoutMs, t('settings.websocketPool.invalidTimeout')),
+    'refreshMarginSeconds': integer(settingsLimits.refreshMarginSeconds, t('settings.form.invalidRefreshSettings')),
+    'refreshConcurrency': integer(settingsLimits.refreshConcurrency, t('settings.form.invalidRefreshSettings')),
+    'maxConcurrentPerAccount': integer(settingsLimits.maxConcurrentPerAccount, t('settings.form.invalidConcurrency')),
+    'openaiGuardianReservedConcurrency': integer(settingsLimits.openaiGuardianReservedConcurrency, t('settings.form.invalidReviewConcurrency')),
+    'accountAffinity': {
+      required: true,
+      trigger: 'change',
+      message: t('settings.form.requiredSettings'),
+    },
+    'maxAccountRotations': integer(settingsLimits.maxAccountRotations, t('settings.form.invalidSwitchLimit')),
+    'maxSameAccountRetries': integer(settingsLimits.maxSameAccountRetries, t('settings.form.invalidSameAccountRetries')),
+    'sessionAffinityTtlHours': integer(settingsLimits.sessionAffinityTtlHours, t('settings.form.invalidAffinityDuration')),
+    'maxWaitingPerKey': integer(settingsLimits.queueCapacity, t('settings.form.invalidQueueSettings')),
+    'maxWaitingPerAccount': integer(settingsLimits.queueCapacity, t('settings.form.invalidQueueSettings')),
+    'keyQueueTimeoutSeconds': integer(settingsLimits.queueTimeoutSeconds, t('settings.form.invalidQueueSettings')),
+    'accountQueueTimeoutSeconds': integer(settingsLimits.queueTimeoutSeconds, t('settings.form.invalidQueueSettings')),
+    'maxRetryAfterSeconds': integer(settingsLimits.maxRetryAfterSeconds, t('settings.form.invalidRetryAfterLimit')),
+    'responsesMaxDecompressedBodyMiB': integer(settingsLimits.responsesMaxDecompressedBodyMiB, t('settings.form.invalidBodyLimit')),
+    'resetCreditLeadMinutes': integer(settingsLimits.resetCreditLeadMinutes, t('settings.form.invalidResetLeadTime')),
+    'resetCreditMaxWeeklyRemainingPercent': {
+      ...integer(settingsLimits.resetCreditMaxWeeklyRemainingPercent, t('settings.form.invalidQuotaThreshold')),
+      required: false,
+    },
+    'usageRetentionDays': integer(settingsLimits.usageRetentionDays, t('settings.form.invalidRetention')),
+    'minCodexDesktopVersion': version(),
+    'minCodexCliVersion': version(),
+    'accountWarmupCron': [
+      {
+        validator: (_rule, expressions: string[]) => (!form().accountWarmupEnabled || expressions.length > 0)
+          && expressions.every(expression => /^[^\s;]+(?: +[^\s;]+){4}$/u.test(expression)),
+        message: t('settings.form.invalidWarmupCron'),
+        trigger: ['blur', 'change'],
+      },
+      {
+        validator: (_rule, expressions: string[]) => new TextEncoder().encode(expressions.join(';')).length <= 255,
+        message: t('settings.form.warmupCronTooLong'),
+        trigger: ['blur', 'change'],
+      },
+    ],
+    'accountWarmupModel': [
+      {
+        required: form().accountWarmupEnabled,
+        whitespace: true,
+        trigger: ['blur', 'change'],
+        message: t('settings.form.warmupModelRequired'),
+      },
+      {
+        max: 128,
+        transform: value => value.trim(),
+        trigger: ['blur', 'change'],
+        message: t('settings.form.invalidWarmupModel'),
+      },
+    ],
+    'accountErrorProtection.threshold': integer(settingsLimits.accountErrorProtection.threshold, t('settings.form.invalidProtectionSettings')),
+    'accountErrorProtection.windowSeconds': integer(settingsLimits.accountErrorProtection.windowSeconds, t('settings.form.invalidProtectionSettings')),
+    'accountErrorProtection.durationSeconds': integer(settingsLimits.accountErrorProtection.durationSeconds, t('settings.form.invalidProtectionSettings')),
+    'accountErrorProtection.probeModel': [
+      {
+        pattern: /^\P{Cc}*$/u,
+        trigger: ['blur', 'change'],
+        message: t('settings.form.invalidProbeModel'),
+      },
+      {
+        max: 128,
+        transform: trimProtectionText,
+        trigger: ['blur', 'change'],
+        message: t('settings.form.invalidProbeModel'),
+      },
+    ],
+    'accountErrorProtection.rules': {
+      // 子字段保留输入校验，整组完整性只在提交时检查
+      trigger: [],
+      validator: () => {
+        const error = protectionPolicyError(form().accountErrorProtection)
+        return error
+          ? new Error(error)
+          : true
+      },
+    },
+  }))
+}

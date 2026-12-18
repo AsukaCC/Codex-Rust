@@ -1,0 +1,6 @@
+interface:
+  display_name: "cpr-plugin-dev"
+  short_description: "独立网关插件开发、接入排查、审查、验收、构建打包与分发"
+  default_prompt: "使用 $cpr-plugin-dev 按当前请求开发、排查、审查、打包或分发独立网关插件"
+policy:
+  allow_implicit_invocation: true

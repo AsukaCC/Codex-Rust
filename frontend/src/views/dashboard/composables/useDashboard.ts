@@ -1,0 +1,159 @@
+import type { DashboardSummaryResponse, DashboardTrendKind, DashboardTrendResponse } from '@/api'
+import { useIntervalFn } from '@vueuse/core'
+import { computed, onMounted, onScopeDispose, shallowRef } from 'vue'
+
+import { getDashboardSummary, getDashboardTrend } from '@/api'
+import { errorMessage, withMinimumDuration } from '@/utils/operation'
+
+export function useDashboard() {
+  const activeTrendKind = shallowRef<DashboardTrendKind>('usage')
+  const summary = shallowRef<DashboardSummaryResponse | null>(null)
+  const trend = shallowRef<DashboardTrendResponse | null>(null)
+  const trendLoading = shallowRef(false)
+  const trendError = shallowRef('')
+  const summaryError = shallowRef('')
+  const loading = shallowRef(false)
+  const refreshing = shallowRef(false)
+  let rangeAsOf = Date.now()
+  let trendRequestId = 0
+  let disposed = false
+  let summaryController: AbortController | undefined
+  let trendController: AbortController | undefined
+
+  const activeTrend = computed(() => trend.value?.kind === activeTrendKind.value
+    ? trend.value
+    : null)
+
+  const { resume: startAutoRefresh } = useIntervalFn(
+    () => {
+      void loadDashboardData(true)
+    },
+    30_000,
+    { immediate: false },
+  )
+
+  async function loadDashboardData(silent = false) {
+    if (summaryController || refreshing.value)
+      return
+    try {
+      loading.value = !silent
+      await loadDashboardSnapshot(silent)
+    }
+    catch {
+      // 自动刷新会继续重试，保留最后一次成功快照。
+    }
+    finally {
+      loading.value = false
+    }
+  }
+
+  async function refreshDashboardData() {
+    if (summaryController || refreshing.value)
+      return
+    refreshing.value = true
+    try {
+      await withMinimumDuration(loadDashboardSnapshot)
+    }
+    catch {
+      // 手动刷新失败时保留当前数据，不打断概览操作。
+    }
+    finally {
+      refreshing.value = false
+    }
+  }
+
+  async function loadTrend(trendKind: DashboardTrendKind) {
+    activeTrendKind.value = trendKind
+    const requestId = ++trendRequestId
+    trendController?.abort()
+    trendController = new AbortController()
+    trendLoading.value = true
+    trendError.value = ''
+    try {
+      const result = await getDashboardTrend({ kind: trendKind, period: 'today', asOf: rangeAsOf }, { signal: trendController.signal })
+      if (isCurrentTrendRequest(requestId, trendKind))
+        trend.value = result
+    }
+    catch (error: unknown) {
+      if (isCurrentTrendRequest(requestId, trendKind))
+        trendError.value = errorMessage(error)
+    }
+    finally {
+      if (isCurrentTrendRequest(requestId, trendKind))
+        trendLoading.value = false
+    }
+  }
+
+  async function loadDashboardSnapshot(silent = false) {
+    const trendKind = activeTrendKind.value
+    const asOf = Date.now()
+    const requestId = ++trendRequestId
+    trendController?.abort()
+    summaryController = new AbortController()
+    // 自动刷新保留当前空态和错误，等待成功快照后再更新展示。
+    if (!silent) {
+      trendLoading.value = true
+      trendError.value = ''
+    }
+    try {
+      const response = await getDashboardSummary({ kind: trendKind, period: 'today', asOf }, { silent, signal: summaryController.signal })
+      if (disposed)
+        return
+      rangeAsOf = asOf
+      summary.value = response
+      summaryError.value = ''
+      if (isCurrentTrendRequest(requestId, trendKind)) {
+        trend.value = response.trend
+        trendError.value = ''
+      }
+      else {
+        // 快照加载期间切换指标时，用已提交快照的同一锚点重新查询趋势。
+        void loadTrend(activeTrendKind.value)
+      }
+    }
+    catch (error: unknown) {
+      if (!disposed)
+        summaryError.value = errorMessage(error)
+      if (!silent && isCurrentTrendRequest(requestId, trendKind))
+        trendError.value = errorMessage(error)
+      throw error
+    }
+    finally {
+      summaryController = undefined
+      if (isCurrentTrendRequest(requestId, trendKind))
+        trendLoading.value = false
+    }
+  }
+
+  function isCurrentTrendRequest(
+    requestId: number,
+    kind: DashboardTrendKind,
+  ) {
+    return !disposed && requestId === trendRequestId && activeTrendKind.value === kind
+  }
+
+  onMounted(() => {
+    void loadDashboardData()
+    startAutoRefresh()
+  })
+
+  onScopeDispose(() => {
+    disposed = true
+    trendRequestId += 1
+    summaryController?.abort()
+    trendController?.abort()
+  })
+
+  return {
+    summary,
+    trend: activeTrend,
+    activeTrendKind,
+    loading,
+    refreshing,
+    summaryError,
+    trendLoading,
+    trendError,
+    refresh: refreshDashboardData,
+    loadTrend,
+  }
+}

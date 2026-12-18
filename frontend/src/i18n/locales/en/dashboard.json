@@ -1,0 +1,105 @@
+{
+  "dashboard": {
+    "scheduling": {
+      "defaultConcurrency": "Default slots",
+      "totalSlots": "Total slots",
+      "freeSlots": "Free slots",
+      "smart": "Smart",
+      "quotaReset": "Soonest reset",
+      "sticky": "Sticky",
+      "title": "Account scheduling",
+      "description": "Concurrency and selection",
+      "occupiedSlots": "Slots in use",
+      "strategy": "Selection strategy"
+    },
+    "accountPool": {
+      "empty": "No account pool data",
+      "quotaLimited": "Quota limited",
+      "rateLimited": "Rate limited",
+      "pending": "Pending",
+      "issueCountsEmpty": "Disabled: — · Errors: —",
+      "availableDescription": "Ready for requests",
+      "limitedQuotaDescription": "Quota or scheduling limit reached",
+      "limitedDescription": "Account or model limit",
+      "issueCounts": "Disabled: {disabled} · Errors: {error}",
+      "title": "Account status",
+      "description": "Account pool health",
+      "healthyRate": "Healthy",
+      "distribution": "By status",
+      "unavailableCount": "Unavailable: {value}"
+    },
+    "activeAccounts": {
+      "todayTokens": "Tokens",
+      "requestCount": "Requests",
+      "title": "Active accounts",
+      "sortByRecent": "Most recent first",
+      "empty": "No recent account requests",
+      "recent": "Last used"
+    },
+    "title": "Overview",
+    "today": "Today",
+    "refresh": {
+      "action": "Refresh overview",
+      "lastUpdated": "Refreshes every 30 seconds, last refreshed {updatedAt}",
+      "waiting": "Refreshes every 30 seconds, waiting for the first update",
+      "interval": "Refreshes every 30s"
+    },
+    "metrics": {
+      "title": "Key metrics",
+      "outputTokens": "Output",
+      "inputTokens": "Input",
+      "cachedInputTokens": "Cached input",
+      "cacheHits": "Cache hit rate",
+      "requests": "Requests",
+      "firstTokenP95Ms": "TTFT P95",
+      "latencyP95Ms": "Latency P95",
+      "outputThroughputP50": "Output rate P50",
+      "errors": "Errors",
+      "successRate": "Success rate",
+      "totalRequests": "Total",
+      "requestCount": "Requests",
+      "totalTokens": "Total",
+      "totalCharges": "Total cost",
+      "totalCacheHits": "Overall",
+      "totalCache": "Cached"
+    },
+    "trends": {
+      "title": "Trends",
+      "metric": "Trend indicator",
+      "highlight": "Highlight the {label} series",
+      "empty": "No trend data",
+      "latency": "Latency",
+      "errors": "Errors"
+    },
+    "recentRequests": {
+      "title": "Usage records",
+      "description": "Last 10 successful requests",
+      "empty": "No successful requests"
+    },
+    "clientIdentity": {
+      "clientMode": "Client mode",
+      "versionPolicy": "Version policy",
+      "customVersion": "Custom version",
+      "active": "Active",
+      "upToDate": "Up to date",
+      "versionUpToDate": "Version matches",
+      "updateAvailable": "Update available",
+      "checkFailed": "Check failed",
+      "pending": "Pending check",
+      "verifiedAt": "Verified {verifiedAt}",
+      "checkedAt": "Release checked {checkedAt}",
+      "clientId": "Client ID",
+      "title": "Default identity",
+      "provider": "Upstream platform",
+      "empty": "No request identity available",
+      "attributes": "Request identity details",
+      "authProtocol": "Auth protocol",
+      "emulatedEnvironment": "Emulated system",
+      "environment": "Environment"
+    },
+    "health": {
+      "title": "Request health",
+      "description": "Valid request availability"
+    }
+  }
+}
